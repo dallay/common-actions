@@ -17,5 +17,6 @@ jobs:
       client-id: ${{ secrets.APP_ID }}
       app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
     with:
-      install-deps: false
-      semantic-release-command: "npx semantic-release"
+      node-version: "26.13.1"
+      install-deps: true
+      semantic-release-command: "pnpm exec semantic-release"
