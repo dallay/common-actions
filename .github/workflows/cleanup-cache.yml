@@ -3,7 +3,7 @@
 #   jobs:
 #     cleanup:
 #       uses: dallay/common-actions/.github/workflows/cleanup-cache.yml@v1
-#       secrets: inherit
+#       # No additional token is required when the caller grants actions: write
 name: Cleanup caches for closed branches
 
 on:
@@ -24,7 +24,6 @@ concurrency:
 
 permissions:
   actions: write
-  contents: read
 
 jobs:
   cleanup:
@@ -33,39 +32,19 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.github-token || github.token }}
       PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Ensure gh-actions-cache extension is installed
-        run: |
-          if ! gh extension list | grep -q actions/gh-actions-cache; then
-            gh extension install actions/gh-actions-cache
-          fi
-
       - name: Cleanup caches
+        shell: bash
         run: |
-          set -euo pipefail
-
-          REPO="${{ github.repository }}"
-          if [ -z "${PR_NUMBER:-}" ]; then
+          if [ -z "$PR_NUMBER" ]; then
             echo "No PR number available; skipping cache cleanup."
             exit 0
           fi
-          BRANCH="refs/pull/${PR_NUMBER}/merge"
-
-          echo "Fetching list of cache keys for branch: $BRANCH"
-          cacheKeysForPR=$(gh actions-cache list -R "$REPO" -B "$BRANCH" | cut -f 1)
-
-          if [ -z "$cacheKeysForPR" ]; then
-            echo "No caches found for this branch."
-            exit 0
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a positive pull request number"
+            exit 1
           fi
-
-          set +e
-          echo "Deleting caches..."
-          for cacheKey in $cacheKeysForPR; do
-            echo "  Deleting: $cacheKey"
-            gh actions-cache delete "$cacheKey" -R "$REPO" -B "$BRANCH" --confirm
-          done
-          echo "Done"
+          ref="refs/pull/${PR_NUMBER}/merge"
+          printf 'Deleting caches scoped to %s in %s\n' "$ref" "$GH_REPO"
+          gh cache delete --all --ref "$ref" --succeed-on-no-caches

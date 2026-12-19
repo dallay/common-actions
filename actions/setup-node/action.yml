@@ -14,6 +14,10 @@ inputs:
     description: "Path to a file containing the Node.js version (e.g. .nvmrc, .node-version)"
     required: false
     default: ""
+  cache:
+    description: "Cache pnpm dependencies: auto (only when installing), true, or false"
+    required: false
+    default: "auto"
   cache-dependency-path:
     description: "Path to dependency lockfile(s) for caching (e.g. pnpm-lock.yaml, client/pnpm-lock.yaml)"
     required: false
@@ -49,7 +53,8 @@ runs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version-file: ${{ inputs.node-version-file }}
-        cache: "pnpm"
+        cache: ${{ (inputs.cache == 'true' || (inputs.cache == 'auto' && inputs.install-deps == 'true')) && 'pnpm' || '' }}
+        package-manager-cache: false
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
     - name: Setup Node.js (from version input)
@@ -57,22 +62,24 @@ runs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version: ${{ inputs.node-version }}
-        cache: "pnpm"
+        cache: ${{ (inputs.cache == 'true' || (inputs.cache == 'auto' && inputs.install-deps == 'true')) && 'pnpm' || '' }}
+        package-manager-cache: false
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
     - name: Install dependencies
       if: inputs.install-deps == 'true'
       shell: bash
       working-directory: ${{ inputs.cwd }}
-      run: |
-        ARGS="--frozen-lockfile --prefer-offline"
-        if [ "${{ inputs.ignore-scripts }}" == "true" ]; then
-          ARGS="$ARGS --ignore-scripts"
-        fi
-        pnpm install $ARGS
       env:
+        IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
         HUSKY: "0"
         LEFTHOOK_SKIP: "1"
+      run: |
+        args=(--frozen-lockfile --prefer-offline)
+        if [ "$IGNORE_SCRIPTS" = "true" ]; then
+          args+=(--ignore-scripts)
+        fi
+        pnpm install "${args[@]}"
 
     - name: Verify installation
       shell: bash

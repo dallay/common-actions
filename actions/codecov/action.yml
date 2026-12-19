@@ -63,13 +63,18 @@ runs:
     - name: Set upload status
       id: status
       shell: bash
+      env:
+        CODECOV_OUTCOME: ${{ steps.codecov.outcome }}
       run: |
-        if [ "${{ steps.codecov.outcome }}" == "failure" ]; then
-          echo "upload-failed=true" >> $GITHUB_OUTPUT
+        if [ "$CODECOV_OUTCOME" = "failure" ]; then
+          echo "upload-failed=true" >> "$GITHUB_OUTPUT"
           echo "⚠️ Codecov upload failed — continuing pipeline"
-        else
-          echo "upload-failed=false" >> $GITHUB_OUTPUT
+        elif [ "$CODECOV_OUTCOME" = "success" ]; then
+          echo "upload-failed=false" >> "$GITHUB_OUTPUT"
           echo "✅ Codecov upload succeeded"
+        else
+          echo "upload-failed=false" >> "$GITHUB_OUTPUT"
+          echo "Codecov upload skipped"
         fi
 
     - name: Fail on upload error

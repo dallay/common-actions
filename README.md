@@ -61,13 +61,14 @@ Sets up Node.js and pnpm with caching and dependency installation.
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: dallay/common-actions/actions/setup-node@v1
+  - uses: dallay/common-actions/actions/setup-node@<verified-release-sha>
     with:
       node-version: "24.12.0"    # optional, this is the default
       # node-version-file: ".nvmrc"  # alternative: read from file
       # cache-dependency-path: "pnpm-lock.yaml"  # optional: override lockfile path
       # cwd: "./frontend"           # optional: working directory for install
       # install-deps: "true"        # optional: run pnpm install (default: true)
+      # cache: "auto"                # auto: only cache when installing; true/false override
       # ignore-scripts: "true"      # optional: add --ignore-scripts to pnpm install
 ```
 
@@ -77,7 +78,7 @@ Sets up QEMU and Docker Buildx for multi-platform container builds.
 
 ```yaml
 steps:
-  - uses: dallay/common-actions/actions/setup-buildx@v1
+  - uses: dallay/common-actions/actions/setup-buildx@<verified-release-sha>
     # with:
     #   buildx-version: "v0.12.0"                  # optional
     #   buildkit-image: "moby/buildkit:v0.12.5"     # optional
@@ -90,9 +91,9 @@ registry-based caching.
 
 ```yaml
 steps:
-  - uses: dallay/common-actions/actions/setup-buildx@v1
+  - uses: dallay/common-actions/actions/setup-buildx@<verified-release-sha>
 
-  - uses: dallay/common-actions/actions/docker-build-push@v1
+  - uses: dallay/common-actions/actions/docker-build-push@<verified-release-sha>
     with:
       image-name: my-app
       image-title: My App
@@ -118,7 +119,7 @@ Sets up Java JDK and Gradle with dependency caching.
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: dallay/common-actions/actions/setup-java@v1
+  - uses: dallay/common-actions/actions/setup-java@<verified-release-sha>
     with:
       java-version: "24"       # optional, this is the default
       distribution: "temurin"  # optional (temurin, corretto, zulu, etc.)
@@ -133,7 +134,7 @@ Supports optional `sccache` for distributed compilation.
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: dallay/common-actions/actions/setup-rust@v1
+  - uses: dallay/common-actions/actions/setup-rust@<verified-release-sha>
     with:
       rust-version: "stable"                # optional (stable, nightly, beta, or semver)
       # components: "clippy,rustfmt"        # optional, this is the default
@@ -150,7 +151,7 @@ Sets up Python with pip or uv caching and optional dependency installation.
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: dallay/common-actions/actions/setup-python@v1
+  - uses: dallay/common-actions/actions/setup-python@<verified-release-sha>
     with:
       python-version: "3.12"      # optional, this is the default
       cache: ""                    # optional: "pip", "uv", or empty (default; disables caching)
@@ -166,7 +167,7 @@ provided.
 
 ```yaml
 steps:
-  - uses: dallay/common-actions/actions/codecov@v1
+  - uses: dallay/common-actions/actions/codecov@<verified-release-sha>
     with:
       codecov-token: ${{ secrets.CODECOV_TOKEN }}
       files: "**/build/reports/jacoco/test/jacocoTestReport.xml"
@@ -190,8 +191,8 @@ Runs Playwright E2E tests with intelligent browser caching, artifact uploads, an
 ```yaml
 steps:
   - uses: actions/checkout@v6
-  - uses: dallay/common-actions/actions/setup-node@v1
-  - uses: dallay/common-actions/actions/playwright-test@v1
+  - uses: dallay/common-actions/actions/setup-node@<verified-release-sha>
+  - uses: dallay/common-actions/actions/playwright-test@<verified-release-sha>
     with:
       browser: chromium              # optional: chromium (default), firefox, webkit, or all
       # working-directory: "."       # optional: directory with playwright config
@@ -214,13 +215,13 @@ tab and saves results as artifacts.
 
 ```yaml
 steps:
-  - uses: dallay/common-actions/actions/docker-security-scan@v1
+  - uses: dallay/common-actions/actions/docker-security-scan@<verified-release-sha>
     with:
       image-ref: ghcr.io/owner/repo/my-app:latest
       report-name: my-app-security
       category: my-app-trivy
       # severity: "HIGH,CRITICAL"  # optional
-      # fail-on-error: "true"      # optional: fail pipeline on vulnerabilities (default: true)
+      # fail-on-error: "true"      # default: fail on matching vulnerabilities or scan errors
 ```
 
 **Outputs:** `scan-result` (`success`, `failed`, or `error`), `sarif-file`
@@ -248,7 +249,7 @@ permissions:
 
 jobs:
   scan:
-    uses: dallay/common-actions/.github/workflows/gitguardian-scan.yml@v1
+    uses: dallay/common-actions/.github/workflows/gitguardian-scan.yml@<verified-release-sha>
     secrets:
       gitguardian-api-key: ${{ secrets.GITGUARDIAN_API_KEY }}
 ```
@@ -295,8 +296,7 @@ on:
 
 jobs:
   lint:
-    uses: dallay/common-actions/.github/workflows/semantic-pr.yml@v2.9.1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/semantic-pr.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
     # with:
@@ -318,8 +318,7 @@ on:
 
 jobs:
   label:
-    uses: dallay/common-actions/.github/workflows/pr-labeler.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/pr-labeler.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
     # with:
@@ -341,8 +340,7 @@ on:
 
 jobs:
   label:
-    uses: dallay/common-actions/.github/workflows/issue-labeler.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/issue-labeler.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
 ```
@@ -362,8 +360,7 @@ on:
 
 jobs:
   sync:
-    uses: dallay/common-actions/.github/workflows/labels-sync.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/labels-sync.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
 ```
@@ -382,7 +379,7 @@ on:
 
 jobs:
   release:
-    uses: dallay/common-actions/.github/workflows/semantic-release.yml@v1
+    uses: dallay/common-actions/.github/workflows/semantic-release.yml@<verified-release-sha>
     secrets:
       app-id: ${{ secrets.APP_ID }}
       app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -420,8 +417,7 @@ on:
 
 jobs:
   stale:
-    uses: dallay/common-actions/.github/workflows/stale.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/stale.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
     # with:
@@ -441,8 +437,7 @@ on: [ pull_request, issues ]
 
 jobs:
   greet:
-    uses: dallay/common-actions/.github/workflows/greetings.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/greetings.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
     # with:
@@ -463,7 +458,7 @@ on:
 
 jobs:
   report:
-    uses: dallay/common-actions/.github/workflows/contributor-report.yml@v1
+    uses: dallay/common-actions/.github/workflows/contributor-report.yml@<verified-release-sha>
     secrets: inherit
     # with:
     #   threshold-pr-merge-rate: '0.3'
@@ -484,8 +479,7 @@ on:
 
 jobs:
   cleanup:
-    uses: dallay/common-actions/.github/workflows/cleanup-cache.yml@v1
-    secrets: inherit
+    uses: dallay/common-actions/.github/workflows/cleanup-cache.yml@<verified-release-sha>
     # secrets:
     #   github-token: ${{ secrets.GITHUB_TOKEN }}  # optional override
     # with:
@@ -521,7 +515,7 @@ on:
 
 jobs:
   cleanup:
-    uses: dallay/common-actions/.github/workflows/cache-maintenance.yml@v1
+    uses: dallay/common-actions/.github/workflows/cache-maintenance.yml@<verified-release-sha>
     secrets: inherit
     # with:
     #   retention-days: 7
@@ -544,7 +538,7 @@ on:
 
 jobs:
   label:
-    uses: dallay/common-actions/.github/workflows/pr-size-labeler.yml@v1
+    uses: dallay/common-actions/.github/workflows/pr-size-labeler.yml@<verified-release-sha>
     secrets: inherit
 ```
 
@@ -609,7 +603,7 @@ on:
 
 jobs:
   auto-merge:
-    uses: dallay/common-actions/.github/workflows/dependabot-auto-merge.yml@v1
+    uses: dallay/common-actions/.github/workflows/dependabot-auto-merge.yml@<verified-release-sha>
     secrets: inherit
     # with:
     #   target: squash
@@ -757,14 +751,27 @@ actionlint .github/workflows/private-deploy.yml
 
 ## Versioning
 
-This repository uses [Semantic Versioning](https://semver.org/). Pin your usage to a major version
-tag:
+This repository uses [Semantic Versioning](https://semver.org/). Select a
+published release from [Releases](https://github.com/dallay/common-actions/releases),
+verify the action or workflow exists in that release, and replace
+`<verified-release-sha>` with its full commit SHA. Review updates in the consuming
+repository. The historical `v1` tag does not track the current catalog.
 
-```yaml
-uses: dallay/common-actions/actions/setup-node@v1      # Recommended: major version
-uses: dallay/common-actions/actions/setup-node@v1.2.3  # Exact version
-uses: dallay/common-actions/actions/setup-node@main     # Latest (not recommended)
+## Validating changes
+
+On GitHub, `Shared actions / Required` runs for every PR and gates the release
+workflow. Run the workflow lint and offline regression suite locally with Bash,
+jq, Python 3, PyYAML 6.0.3 and actionlint 1.7.12 (with ShellCheck installed):
+
+```bash
+actionlint
+python3 -m unittest discover -s tests -v
 ```
+
+Trivy returns `success` for a clean selected severity set, `failed` for
+matching findings, and `error` for scanner or invalid-report failures.
+With `fail-on-error: "false"`, the workflow continues but still reports the
+status. Valid SARIF reports are uploaded before the gate evaluates.
 
 ## Contributing
 

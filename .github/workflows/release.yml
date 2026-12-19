@@ -5,13 +5,20 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
+  validate:
+    uses: ./.github/workflows/test-actions.yml
+    permissions:
+      contents: read
+
   release:
+    needs: validate
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     uses: ./.github/workflows/semantic-release.yml
     secrets:
       client-id: ${{ secrets.APP_ID }}

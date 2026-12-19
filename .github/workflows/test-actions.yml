@@ -1,43 +1,82 @@
-# Tests for composite actions in this repo.
-# Each job runs the action with minimal smoke inputs to catch regressions in
-# action.yml syntax, SHA pins, or default behavior.
-#
-# This workflow runs on:
-#   - push to main (catches broken merges)
-#   - pull_request targeting main (catches broken PRs)
-#   - workflow_dispatch (manual)
-#
-# It does NOT exercise real projects — it only verifies the action setup
-# itself completes successfully. Use the actions in real repos for e2e tests.
-
 name: Test composite actions
 
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - 'actions/**'
-      - '.github/workflows/test-actions.yml'
   pull_request:
-    branches: [ main ]
-    paths:
-      - 'actions/**'
-      - '.github/workflows/test-actions.yml'
+    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  contracts:
+    name: Action and workflow contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Validate workflow YAML and shell scripts
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output actionlint.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
+
+      - name: Run regression contracts
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contracts"
+          "$RUNNER_TEMP/contracts/bin/python" -m pip install 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/contracts/bin/python" -m unittest discover -s tests -v
+
   test-setup-node:
     name: setup-node (default pnpm v12)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup without dependencies or a lockfile
+        shell: bash
+        run: rm pnpm-lock.yaml
       - name: Smoke test
         uses: ./actions/setup-node
         with:
           install-deps: "false"
+      - name: Verify runtime without installing dependencies
+        shell: bash
+        run: |
+          node --version
+          pnpm --version
+          test ! -d node_modules
+
+  test-install-node:
+    name: setup-node (version file + workspace lockfile)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Prepare nested install
+        shell: bash
+        run: |
+          mkdir -p test-workspace
+          cp package.json pnpm-lock.yaml test-workspace/
+          echo "26.13.1" > test-workspace/.node-version
+      - name: Smoke test
+        uses: ./actions/setup-node
+        with:
+          node-version-file: test-workspace/.node-version
+          cache-dependency-path: test-workspace/pnpm-lock.yaml
+          cwd: test-workspace
+      - name: Verify frozen install
+        working-directory: test-workspace
+        shell: bash
+        run: |
+          test "$(node --version)" = "v26.13.1"
+          pnpm exec semantic-release --version
+          cmp pnpm-lock.yaml ../pnpm-lock.yaml
 
   test-setup-java:
     name: setup-java (default Java 24, Temurin)
@@ -86,3 +125,24 @@ jobs:
         with:
           cache: "uv"
           install-deps: "false"
+
+  required:
+    name: Shared actions / Required
+    if: always()
+    needs:
+      - contracts
+      - test-setup-node
+      - test-install-node
+      - test-setup-java
+      - test-setup-buildx
+      - test-setup-rust
+      - test-setup-python
+      - test-setup-python-uv
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every validation job to pass
+        shell: bash
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS"

@@ -126,17 +126,23 @@ runs:
 
     - name: Docker Image Summary
       shell: bash
+      env:
+        IMAGE_TITLE: ${{ inputs.image-title }}
+        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        IMAGE_ID: ${{ steps.build.outputs.imageID }}
+        PLATFORMS: ${{ inputs.platforms }}
       run: |
         {
-          echo "## Docker Image Published: ${{ inputs.image-title }}"
+          echo "## Docker Image Published: $IMAGE_TITLE"
           echo ""
           echo "### Tags"
           echo '```'
-          echo "${{ steps.meta.outputs.tags }}"
+          echo "$IMAGE_TAGS"
           echo '```'
           echo ""
           echo "### Build Info"
-          echo "- **Digest**: \`${{ steps.build.outputs.digest }}\`"
-          echo "- **Image ID**: \`${{ steps.build.outputs.imageID }}\`"
-          echo "- **Platforms**: ${{ inputs.platforms }}"
+          echo "- **Digest**: \`$IMAGE_DIGEST\`"
+          echo "- **Image ID**: \`$IMAGE_ID\`"
+          echo "- **Platforms**: $PLATFORMS"
         } >> "$GITHUB_STEP_SUMMARY"

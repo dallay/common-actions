@@ -6,8 +6,8 @@
 #     pull-requests: write # Required for sticky PR status comments
 #   jobs:
 #     lint-pr:
-#       uses: dallay/common-actions/.github/workflows/semantic-pull-request.yml@main # Replace with a release tag after this alias is published
-#       secrets: inherit
+#       uses: dallay/common-actions/.github/workflows/semantic-pull-request.yml@<verified-release-sha>
+#       # No additional token is required
 name: Lint PR title
 
 on:
@@ -23,43 +23,13 @@ on:
         description: "GitHub token for PR title validation and comments (defaults to GITHUB_TOKEN)"
         required: false
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
-
 permissions:
   pull-requests: write
 
 jobs:
   validate:
-    name: Validate PR title
-    runs-on: ubuntu-latest
-    if: ${{ !contains(fromJson(inputs.skip-bots), github.actor) }}
-    steps:
-      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6
-        id: lint_pr_title
-
-      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
-        if: always() && (steps.lint_pr_title.outputs.error_message != null)
-        continue-on-error: true
-        with:
-          GITHUB_TOKEN: ${{ secrets.github-token || github.token }}
-          header: pr-title-lint-error
-          message: |
-            Hey there and thank you for opening this pull request!
-
-            We require pull request titles to follow the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) and it looks like your proposed title needs to be adjusted.
-
-            Details:
-
-            ```
-            ${{ steps.lint_pr_title.outputs.error_message }}
-            ```
-
-      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
-        if: ${{ steps.lint_pr_title.outputs.error_message == null }}
-        continue-on-error: true
-        with:
-          GITHUB_TOKEN: ${{ secrets.github-token || github.token }}
-          header: pr-title-lint-error
-          delete: true
+    uses: ./.github/workflows/semantic-pr.yml
+    with:
+      skip-bots: ${{ inputs.skip-bots }}
+    secrets:
+      github-token: ${{ secrets.github-token }}
