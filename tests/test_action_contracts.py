@@ -82,6 +82,7 @@ class Contracts(unittest.TestCase):
         scanner = step("docker-security-scan", "trivy-scan")
         self.assertEqual(scanner["with"].get("format"), "sarif")
         self.assertEqual(scanner["with"].get("scanners"), "vuln")
+        self.assertEqual(scanner["with"].get("limit-severities-for-sarif"), "true")
         self.assertEqual(scanner["with"].get("exit-code"), "0")
         self.assertEqual(steps[-1]["if"], "inputs.fail-on-error == 'true' && steps.scan-status.outputs.result != 'success'")
         self.assertTrue(all(s["if"].startswith("always()") for s in steps if s["name"].startswith("Upload")))

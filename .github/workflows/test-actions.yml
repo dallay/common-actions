@@ -63,7 +63,7 @@ jobs:
         run: |
           mkdir -p test-workspace
           cp package.json pnpm-lock.yaml test-workspace/
-          echo "24.12.0" > test-workspace/.node-version
+          echo "26.13.1" > test-workspace/.node-version
       - name: Smoke test
         uses: ./actions/setup-node
         with:
@@ -74,7 +74,7 @@ jobs:
         working-directory: test-workspace
         shell: bash
         run: |
-          test "$(node --version)" = "v24.12.0"
+          test "$(node --version)" = "v26.13.1"
           pnpm exec semantic-release --version
           cmp pnpm-lock.yaml ../pnpm-lock.yaml
 

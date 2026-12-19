@@ -42,6 +42,7 @@ runs:
       with:
         image-ref: ${{ inputs.image-ref }}
         format: "sarif"
+        limit-severities-for-sarif: "true"
         scanners: "vuln"
         exit-code: "0"
         output: "${{ inputs.report-name }}.sarif"
