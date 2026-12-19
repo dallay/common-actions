@@ -20,7 +20,7 @@ inputs:
     required: false
     default: "HIGH,CRITICAL"
   fail-on-error:
-    description: "Whether to fail the pipeline if vulnerabilities are found"
+    description: "Whether to fail on matching vulnerabilities or a scanner/report error"
     required: false
     default: "true"
 
@@ -41,8 +41,9 @@ runs:
       continue-on-error: true
       with:
         image-ref: ${{ inputs.image-ref }}
-        format: "template"
-        template: "@/contrib/sarif.tpl"
+        format: "sarif"
+        scanners: "vuln"
+        exit-code: "0"
         output: "${{ inputs.report-name }}.sarif"
         severity: ${{ inputs.severity }}
 
@@ -55,38 +56,41 @@ runs:
         REPORT_NAME: ${{ inputs.report-name }}
         TRIVY_OUTCOME: ${{ steps.trivy-scan.outcome }}
       run: |
-        echo "🔍 Security scan for: $IMAGE_REF"
-        echo "   Severity levels: $SEVERITY"
+        printf 'Security scan for %s (severity: %s)\n' "$IMAGE_REF" "$SEVERITY"
+        report="${REPORT_NAME}.sarif"
+        result=error
+        sarif_file=""
 
-        if [ -f "${REPORT_NAME}.sarif" ] && [ -s "${REPORT_NAME}.sarif" ]; then
-          VULN_COUNT=$(jq '[.runs[].results[] | select(.level=="error")] | length' "${REPORT_NAME}.sarif" 2>/dev/null || echo "0")
-          HIGH_COUNT=$(jq '[.runs[].results[].message.text | select(contains("HIGH"))] | length' "${REPORT_NAME}.sarif" 2>/dev/null || echo "0")
-          CRITICAL_COUNT=$(jq '[.runs[].results[].message.text | select(contains("CRITICAL"))] | length' "${REPORT_NAME}.sarif" 2>/dev/null || echo "0")
-
-          echo "   Vulnerabilities — Total: $VULN_COUNT | HIGH: $HIGH_COUNT | CRITICAL: $CRITICAL_COUNT"
-
-          if [ "$TRIVY_OUTCOME" = "success" ]; then
-            echo "result=success" >> $GITHUB_OUTPUT
-            echo "sarif-file=${REPORT_NAME}.sarif" >> $GITHUB_OUTPUT
-            if [ "$VULN_COUNT" -eq 0 ]; then
-              echo "🎉 No vulnerabilities found matching severity: $SEVERITY"
-            else
-              echo "✅ Scan completed — vulnerabilities below threshold"
-            fi
-          elif [ "$TRIVY_OUTCOME" = "failure" ]; then
-            echo "result=failed" >> $GITHUB_OUTPUT
-            echo "sarif-file=${REPORT_NAME}.sarif" >> $GITHUB_OUTPUT
-            echo "⚠️ Vulnerabilities found ($HIGH_COUNT HIGH, $CRITICAL_COUNT CRITICAL)"
+        # Exit 0 means the scanner ran, not that it found nothing. Trivy has
+        # already filtered findings by severity before writing this report.
+        if [ "$TRIVY_OUTCOME" != "success" ]; then
+          echo "::error::Trivy did not complete successfully"
+        elif [ ! -s "$report" ]; then
+          echo "::error::Trivy did not produce a SARIF report"
+        elif count=$(jq -e -s '
+          if length == 1 then .[0] else error("Expected one SARIF document") end
+          | if .version == "2.1.0"
+              and (.runs | type == "array" and length > 0)
+              and all(.runs[];
+                (.tool.driver.name | type == "string" and length > 0)
+                and (.results | type == "array")
+                and all(.results[]; (.ruleId | type == "string" and length > 0)))
+            then [.runs[].results[]] | length
+            else error("Invalid Trivy SARIF report")
+            end
+        ' -- "$report"); then
+          sarif_file="$report"
+          printf 'Matching vulnerabilities: %s\n' "$count"
+          if [ "$count" -eq 0 ]; then
+            result=success
           else
-            echo "result=error" >> $GITHUB_OUTPUT
-            echo "sarif-file=${REPORT_NAME}.sarif" >> $GITHUB_OUTPUT
-            echo "❌ Scan encountered an error but produced partial output"
+            result=failed
           fi
         else
-          echo "result=error" >> $GITHUB_OUTPUT
-          echo "sarif-file=" >> $GITHUB_OUTPUT
-          echo "❌ No SARIF file produced — check image reference and registry access"
+          echo "::error::Could not read the Trivy SARIF report"
         fi
+
+        printf 'result=%s\nsarif-file=%s\n' "$result" "$sarif_file" >> "$GITHUB_OUTPUT"
 
     - name: Upload SARIF to GitHub Security tab
       if: always() && steps.scan-status.outputs.sarif-file != ''
@@ -110,8 +114,10 @@ runs:
     - name: Fail pipeline if required
       if: inputs.fail-on-error == 'true' && steps.scan-status.outputs.result != 'success'
       shell: bash
+      env:
+        SCAN_RESULT: ${{ steps.scan-status.outputs.result }}
       run: |
         echo "❌ Security scan failed and fail-on-error is enabled"
-        echo "   Result: ${{ steps.scan-status.outputs.result }}"
-        echo "   Review the SARIF report in GitHub Security tab for details"
+        echo "   Result: $SCAN_RESULT"
+        echo "   Review the scan logs and SARIF report, if available"
         exit 1

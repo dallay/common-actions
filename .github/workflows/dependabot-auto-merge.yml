@@ -35,6 +35,7 @@ jobs:
   # real callers via `workflow_call` completely unaffected — it runs first
   # and exits immediately.
   noop:
+    permissions: {}
     if: github.event_name != 'workflow_call'
     runs-on: ubuntu-latest
     steps:

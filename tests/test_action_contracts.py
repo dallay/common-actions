@@ -1,0 +1,157 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ACTIONS = ROOT / "actions"
+WORKFLOWS = ROOT / ".github/workflows"
+
+
+def load(path):
+    return yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+
+
+def action(name):
+    return load(ACTIONS / name / "action.yml")
+
+
+def step(name, step_id):
+    return next(s for s in action(name)["runs"]["steps"] if s.get("id") == step_id)
+
+
+class Contracts(unittest.TestCase):
+    def execute(self, script, *, fixture=None, stub=None, **extra_env):
+        with tempfile.TemporaryDirectory() as path:
+            work = Path(path)
+            output = work / "output"
+            summary = work / "summary"
+            args = work / "args"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output),
+                       GITHUB_STEP_SUMMARY=str(summary), ARG_LOG=str(args),
+                       PATH=f"{work}{os.pathsep}{os.environ['PATH']}", **extra_env)
+            if fixture is not None:
+                (work / "test.sarif").write_text(fixture)
+            if stub:
+                name, script_body = stub
+                exe = work / name
+                exe.write_text("#!/bin/sh\n" + script_body)
+                exe.chmod(0o755)
+            proc = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
+                                  cwd=work, env=env, text=True, capture_output=True)
+            return proc, output.read_text() if output.exists() else "", (
+                args.read_text().splitlines() if args.exists() else []
+            )
+
+    def test_scan_classification(self):
+        def sarif(*results):
+            return json.dumps({"version": "2.1.0", "runs": [{
+                "tool": {"driver": {"name": "Trivy"}}, "results": list(results)
+            }]})
+
+        finding = {"ruleId": "TEST-FINDING", "level": "warning",
+                   "message": {"text": "Synthetic policy finding"}}
+        cases = [
+            ("clean", sarif(), "success", "success", True),
+            ("finding", sarif(finding), "success", "failed", True),
+            ("scanner error with partial report", sarif(finding), "failure", "error", False),
+            ("missing", None, "success", "error", False),
+            ("malformed", '{"runs":', "success", "error", False),
+            ("wrong schema", '{"version":"2.1.0","runs":[]}', "success", "error", False),
+            ("invalid result shape", sarif(None), "success", "error", False),
+        ]
+        for label, fixture, outcome, expected, upload in cases:
+            with self.subTest(case=label):
+                proc, output, _ = self.execute(
+                    step("docker-security-scan", "scan-status")["run"],
+                    fixture=fixture, TRIVY_OUTCOME=outcome, IMAGE_REF="fixture:test",
+                    SEVERITY="HIGH,CRITICAL", REPORT_NAME="test",
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(output.splitlines(), [
+                    f"result={expected}", f"sarif-file={'test.sarif' if upload else ''}",
+                ])
+
+    def test_scan_gate_keeps_uploads(self):
+        steps = action("docker-security-scan")["runs"]["steps"]
+        scanner = step("docker-security-scan", "trivy-scan")
+        self.assertEqual(scanner["with"].get("format"), "sarif")
+        self.assertEqual(scanner["with"].get("scanners"), "vuln")
+        self.assertEqual(scanner["with"].get("exit-code"), "0")
+        self.assertEqual(steps[-1]["if"], "inputs.fail-on-error == 'true' && steps.scan-status.outputs.result != 'success'")
+        self.assertTrue(all(s["if"].startswith("always()") for s in steps if s["name"].startswith("Upload")))
+
+    def test_playwright_preserves_exit_code_and_output(self):
+        script = step("playwright-test", "run-tests")["run"]
+        for code, browser, headed, expected, cli in [
+            (0, "all", "false", "success", ["run", "--", "test:e2e"]),
+            (17, "chromium", "true", "failed", ["run", "--", "test:e2e", "--project=chromium", "--headed"]),
+        ]:
+            with self.subTest(exit_code=code):
+                # Render the old inline expressions with the same ordinary
+                # fixture inputs, so red tests reproduce bash fail-fast.
+                rendered = script
+                for key, value in {"browser": browser, "headed": headed,
+                                   "test-command": "test:e2e"}.items():
+                    rendered = rendered.replace("$" + "{{ inputs." + key + " }}", value)
+                proc, output, args = self.execute(rendered,
+                    stub=("pnpm", 'printf "%s\\n" "$@" > "$ARG_LOG"\n' + f"exit {code}\n"),
+                    TEST_COMMAND="test:e2e", PW_BROWSER=browser, PW_HEADED=headed)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                self.assertEqual(output, f"status={expected}\n")
+                self.assertEqual(args, cli)
+
+    def test_node_cache_defaults_and_explicit_override(self):
+        node = action("setup-node")
+        self.assertEqual(node["inputs"].get("cache", {}).get("default"), "auto")
+        setup = [s for s in node["runs"]["steps"] if s["name"].startswith("Setup Node")]
+        for s in setup:
+            self.assertIn("inputs.install-deps == 'true'", s["with"]["cache"])
+            self.assertIn("inputs.cache == 'true'", s["with"]["cache"])
+            self.assertEqual(s["with"]["package-manager-cache"], "false")
+        self.assertEqual(len(setup), 2)
+
+    def test_cleanup_is_scoped_and_errors_propagate(self):
+        workflow = load(WORKFLOWS / "cleanup-cache.yml")
+        cleanup = workflow["jobs"]["cleanup"]["steps"][-1]
+        for number, result, invokes in [("", 0, False), ("42", 0, True), ("42", 9, True)]:
+            with self.subTest(number=number, result=result):
+                proc, _, args = self.execute(cleanup["run"],
+                    stub=("gh", 'printf "%s\\n" "$@" > "$ARG_LOG"\n' + f"exit {result}\n"),
+                    PR_NUMBER=number, GH_REPO="dallay/fixture")
+                self.assertEqual(proc.returncode, result, proc.stderr)
+                self.assertEqual(args, [
+                    "cache", "delete", "--all", "--ref", "refs/pull/42/merge",
+                    "--succeed-on-no-caches",
+                ] if invokes else [])
+
+    def test_alias_delegates_to_canonical(self):
+        alias = load(WORKFLOWS / "semantic-pull-request.yml")
+        canonical = load(WORKFLOWS / "semantic-pr.yml")
+        self.assertEqual(alias["on"]["workflow_call"], canonical["on"]["workflow_call"])
+        job, = alias["jobs"].values()
+        self.assertEqual(job.get("uses"), "./.github/workflows/semantic-pr.yml")
+        self.assertEqual(job["secrets"]["github-token"], "${{ secrets.github-token }}")
+
+    def test_shell_steps_do_not_interpolate_workflow_expressions(self):
+        paths = [ACTIONS / name / "action.yml" for name in
+                 ("playwright-test", "docker-security-scan", "docker-build-push", "setup-node", "codecov")]
+        for path in paths:
+            for index, item in enumerate(load(path)["runs"]["steps"]):
+                with self.subTest(action=path.parent.name, step=index):
+                    self.assertNotIn("$" + "{{", item.get("run", ""))
+
+    def test_dependabot_noop_has_no_token_permissions(self):
+        workflow = load(WORKFLOWS / "dependabot-auto-merge.yml")
+        self.assertEqual(workflow["jobs"]["noop"].get("permissions"), {})
+        self.assertEqual(workflow["jobs"]["auto-merge"]["permissions"],
+                         {"contents": "write", "pull-requests": "write"})
+
+
+if __name__ == "__main__":
+    unittest.main()

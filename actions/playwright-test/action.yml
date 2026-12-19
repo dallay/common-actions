@@ -42,70 +42,60 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Get Playwright version
-      id: playwright-version
+    - name: Resolve installed Playwright and browser cache path
+      id: playwright-cache-config
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        PW_BROWSER: ${{ inputs.browser }}
+        RUNNER_OS: ${{ runner.os }}
       run: |
-        if ! command -v node >/dev/null 2>&1; then
-          echo "❌ node not found. Run setup-node before this action." >&2
+        case "$PW_BROWSER" in chromium|firefox|webkit|all) ;; *)
+          echo "::error::Invalid Playwright browser selection"
+          exit 1
+        esac
+
+        if ! VERSION=$(node -p "require('@playwright/test/package.json').version"); then
+          echo "::error::Install @playwright/test before using this action"
           exit 1
         fi
+        printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
-        # Read the INSTALLED @playwright/test version (not the declared range) so
-        # that lockfile-only changes produce a different cache key.
-        VERSION=""
-        if [ -f "package.json" ] && [ -d "node_modules/@playwright/test" ]; then
-          VERSION=$(node -p "try { require('@playwright/test/package.json').version } catch { '' }" 2>/dev/null || true)
+        # Custom and hermetic Playwright installs already have their own path.
+        if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+          exit 0
         fi
-        if [ -z "$VERSION" ] && [ -f "package.json" ]; then
-          VERSION=$(node -p "try { require('./package.json').devDependencies?.['@playwright/test'] || require('./package.json').dependencies?.['@playwright/test'] || '' } catch { '' }" 2>/dev/null || true)
-          if [ -n "$VERSION" ]; then
-            echo "⚠️ Warning: using declared @playwright/test range '$VERSION' from package.json (binary not yet installed)." >&2
-          fi
-        fi
-
-        if [ -z "$VERSION" ]; then
-          VERSION="latest"
-          echo "⚠️ Warning: @playwright/test not found; falling back to 'latest'." >&2
-        fi
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "🎭 Playwright version: $VERSION"
+        case "$RUNNER_OS" in
+          Linux) path="${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright" ;;
+          macOS) path="$HOME/Library/Caches/ms-playwright" ;;
+          Windows) path="$LOCALAPPDATA/ms-playwright" ;;
+          *) exit 0 ;;
+        esac
+        printf 'path=%s\n' "$path" >> "$GITHUB_OUTPUT"
 
     - name: Cache Playwright browsers
-      id: playwright-cache
-      # If upgrading to v5, ensure self-hosted runners are >= 2.327.1.
+      if: steps.playwright-cache-config.outputs.path != ''
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ~/.cache/ms-playwright
-        key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}-${{ inputs.browser }}
-        restore-keys: |
-          ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}-
-          ${{ runner.os }}-playwright-
+        path: ${{ steps.playwright-cache-config.outputs.path }}
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-cache-config.outputs.version }}-${{ inputs.browser }}
 
-    - name: Install Playwright browsers
-      if: steps.playwright-cache.outputs.cache-hit != 'true'
+    - name: Ensure Playwright browsers are installed
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        PW_BROWSER: ${{ inputs.browser }}
+        RUNNER_OS: ${{ runner.os }}
       run: |
-        echo "📥 Installing Playwright browsers..."
-        if [ "${{ inputs.browser }}" == "all" ]; then
-          pnpm exec playwright install --with-deps
-        else
-          pnpm exec playwright install --with-deps ${{ inputs.browser }}
+        # Playwright skips browser downloads when the expected version exists.
+        args=(install)
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          args+=(--with-deps)
         fi
-
-    - name: Install browser dependencies (cached)
-      if: steps.playwright-cache.outputs.cache-hit == 'true'
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "♻️ Using cached browsers, installing system dependencies..."
-        if [ "${{ inputs.browser }}" == "all" ]; then
-          pnpm exec playwright install-deps
-        else
-          pnpm exec playwright install-deps ${{ inputs.browser }}
+        if [ "$PW_BROWSER" != "all" ]; then
+          args+=("$PW_BROWSER")
         fi
+        pnpm exec playwright "${args[@]}"
 
     - name: Run Playwright tests
       id: run-tests
@@ -113,26 +103,26 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         CI: true
+        PW_BROWSER: ${{ inputs.browser }}
+        PW_HEADED: ${{ inputs.headed }}
+        TEST_COMMAND: ${{ inputs.test-command }}
       run: |
-        echo "🎭 Running E2E tests..."
-        EXTRA_ARGS=""
-        if [ "${{ inputs.headed }}" == "true" ]; then
-          EXTRA_ARGS="--headed"
+        args=()
+        if [ "$PW_BROWSER" != "all" ]; then
+          args+=("--project=$PW_BROWSER")
         fi
-        if [ "${{ inputs.browser }}" == "all" ]; then
-          pnpm ${{ inputs.test-command }} $EXTRA_ARGS
+        if [ "$PW_HEADED" = "true" ]; then
+          args+=(--headed)
+        fi
+
+        status=0
+        pnpm run -- "$TEST_COMMAND" "${args[@]}" || status=$?
+        if [ "$status" -eq 0 ]; then
+          echo "status=success" >> "$GITHUB_OUTPUT"
         else
-          pnpm ${{ inputs.test-command }} --project=${{ inputs.browser }} $EXTRA_ARGS
+          echo "status=failed" >> "$GITHUB_OUTPUT"
         fi
-        STATUS=$?
-        if [ $STATUS -eq 0 ]; then
-          echo "status=success" >> $GITHUB_OUTPUT
-          echo "✅ All tests passed"
-        else
-          echo "status=failed" >> $GITHUB_OUTPUT
-          echo "❌ Some tests failed"
-          exit $STATUS
-        fi
+        exit "$status"
 
     - name: Upload test results
       if: always() && inputs.upload-results == 'true'
@@ -157,12 +147,19 @@ runs:
     - name: Generate test summary
       if: always()
       shell: bash
+      env:
+        PW_BROWSER: ${{ inputs.browser }}
+        PW_STATUS: ${{ steps.run-tests.outputs.status }}
+        PW_MODE: ${{ inputs.headed == 'true' && 'Headed' || 'Headless' }}
+        PW_DIRECTORY: ${{ inputs.working-directory }}
       run: |
-        echo "## 🎭 E2E Tests Summary" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "- **Browser**: ${{ inputs.browser }}" >> $GITHUB_STEP_SUMMARY
-        echo "- **Status**: ${{ steps.run-tests.outputs.status == 'success' && '✅ Passed' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
-        echo "- **Mode**: ${{ inputs.headed == 'true' && 'Headed' || 'Headless' }}" >> $GITHUB_STEP_SUMMARY
-        if [ -f "${{ inputs.working-directory }}/playwright-report/index.html" ]; then
-          echo "- **Report**: Available in artifacts" >> $GITHUB_STEP_SUMMARY
-        fi
+        {
+          echo "## 🎭 E2E Tests Summary"
+          echo ""
+          printf -- '- **Browser**: %s\n' "$PW_BROWSER"
+          printf -- '- **Status**: %s\n' "${PW_STATUS:-not run}"
+          printf -- '- **Mode**: %s\n' "$PW_MODE"
+          if [ -f "$PW_DIRECTORY/playwright-report/index.html" ]; then
+            echo "- **Report**: Generated in playwright-report"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
