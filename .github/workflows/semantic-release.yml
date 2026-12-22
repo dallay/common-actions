@@ -28,7 +28,7 @@ on:
         required: false
         default: true
       semantic-release-command:
-        description: "Command used to run semantic-release"
+        description: "Locked command (only pnpm exec semantic-release is supported)"
         type: string
         required: false
         default: "pnpm exec semantic-release"
@@ -84,6 +84,9 @@ permissions:
 
 jobs:
   release:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     name: Semantic Release
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -95,12 +98,25 @@ jobs:
       new_release_patch_version: ${{ steps.semantic.outputs.new_release_patch_version }}
       new_release_git_tag: ${{ steps.semantic.outputs.new_release_git_tag }}
     steps:
+      - name: Validate release command
+        shell: bash
+        env:
+          RELEASE_COMMAND: ${{ inputs.semantic-release-command }}
+        run: |
+          if [[ "$RELEASE_COMMAND" != "pnpm exec semantic-release" ]]; then
+            echo "Unsupported semantic-release command; use the locked pnpm executable." >&2
+            exit 1
+          fi
+
       - name: Generate GitHub App Token
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.client-id }}
           private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -136,13 +152,13 @@ jobs:
           retry_wait_seconds: 30
           command: |
             set -euo pipefail
-            DRY=""
-            if [ "${{ inputs.dry-run }}" = "true" ]; then
-              DRY="--dry-run"
+            if [ "$DRY_RUN" = "true" ]; then
+              pnpm exec semantic-release --dry-run
+            else
+              pnpm exec semantic-release
             fi
-            CMD="${{ inputs.semantic-release-command }}"
-            eval "$CMD $DRY"
         env:
+          DRY_RUN: ${{ inputs.dry-run }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           GIT_AUTHOR_NAME: release-bot[bot]
           GIT_AUTHOR_EMAIL: release-bot[bot]@users.noreply.github.com

@@ -154,5 +154,39 @@ class Contracts(unittest.TestCase):
                          {"contents": "write", "pull-requests": "write"})
 
 
+    def test_release_ref_and_command_validated_before_app_token(self):
+        caller = load(WORKFLOWS / "release.yml")["jobs"]["release"]
+        self.assertIn("github.ref == 'refs/heads/main'", caller["if"])
+        job = load(WORKFLOWS / "semantic-release.yml")["jobs"]["release"]
+        self.assertIn("github.event.repository.default_branch", job["if"])
+        steps = job["steps"]
+        self.assertEqual(steps[0]["name"], "Validate release command")
+        for command, valid in [("pnpm exec semantic-release", True), ("pnpm exec semantic-release; echo injected", False), ("$(echo injected)", False), ("npx semantic-release", False)]:
+            with self.subTest(command=command):
+                proc, _, _ = self.execute(steps[0]["run"], RELEASE_COMMAND=command)
+                self.assertEqual(proc.returncode == 0, valid)
+                self.assertNotIn("injected", proc.stdout)
+        run = next(s for s in steps if s.get("id") == "semantic")
+        script = run["with"]["command"]
+        self.assertNotIn("eval", script)
+        self.assertNotIn("$" + "{{", script)
+        for dry, expected in [("true", ["exec", "semantic-release", "--dry-run"]), ("false", ["exec", "semantic-release"])]:
+            proc, _, args = self.execute(script, stub=("pnpm", "printf \"%s\\n\" \"$@\" > \"$ARG_LOG\"\n"), DRY_RUN=dry)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(args, expected)
+        token = next(s for s in steps if s.get("id") == "app-token")["with"]
+        self.assertEqual(token["permission-contents"], "write")
+        self.assertEqual(token["permission-issues"], "write")
+        self.assertEqual(token["permission-pull-requests"], "write")
+
+    def test_dependabot_private_key_is_never_read_from_variables(self):
+        path = WORKFLOWS / "dependabot-auto-merge.yml"
+        self.assertNotIn("vars.APP_PRIVATE_KEY", path.read_text())
+        token = next(s for s in load(path)["jobs"]["auto-merge"]["steps"] if s.get("id") == "app-token")["with"]
+        self.assertEqual(token["private-key"], "$" + "{{ secrets.APP_PRIVATE_KEY }}")
+        self.assertEqual(token["permission-contents"], "write")
+        self.assertEqual(token["permission-pull-requests"], "write")
+
+
 if __name__ == "__main__":
     unittest.main()
