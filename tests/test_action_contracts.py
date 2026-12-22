@@ -26,7 +26,7 @@ def step(name, step_id):
 
 
 class Contracts(unittest.TestCase):
-    def execute(self, script, *, fixture=None, stub=None, **extra_env):
+    def execute(self, script, *, fixture=None, stub=None, files=None, **extra_env):
         with tempfile.TemporaryDirectory() as path:
             work = Path(path)
             output = work / "output"
@@ -37,6 +37,10 @@ class Contracts(unittest.TestCase):
                        PATH=f"{work}{os.pathsep}{os.environ['PATH']}", **extra_env)
             if fixture is not None:
                 (work / "test.sarif").write_text(fixture)
+            for name, contents in (files or {}).items():
+                target = work / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(contents)
             if stub:
                 name, script_body = stub
                 exe = work / name
@@ -160,20 +164,52 @@ class Contracts(unittest.TestCase):
         job = load(WORKFLOWS / "semantic-release.yml")["jobs"]["release"]
         self.assertIn("github.event.repository.default_branch", job["if"])
         steps = job["steps"]
-        self.assertEqual(steps[0]["name"], "Validate release command")
+        self.assertEqual(steps[0]["name"], "Verify exact default branch")
+        for branch, ref, valid in [("main", "refs/heads/main", True), ("main", "refs/heads/Main", False), ("main", "refs/tags/main", False), ("master", "refs/heads/master", True), ("", "refs/heads/", False)]:
+            with self.subTest(branch=branch, ref=ref):
+                proc, _, _ = self.execute(steps[0]["run"], DEFAULT_BRANCH=branch, GITHUB_REF_VALUE=ref)
+                self.assertEqual(proc.returncode == 0, valid)
+        self.assertEqual(steps[1]["name"], "Validate release command")
         for command, valid in [("pnpm exec semantic-release", True), ("pnpm exec semantic-release; echo injected", False), ("$(echo injected)", False), ("npx semantic-release", False)]:
             with self.subTest(command=command):
-                proc, _, _ = self.execute(steps[0]["run"], RELEASE_COMMAND=command)
+                proc, _, _ = self.execute(steps[1]["run"], RELEASE_COMMAND=command)
                 self.assertEqual(proc.returncode == 0, valid)
                 self.assertNotIn("injected", proc.stdout)
         run = next(s for s in steps if s.get("id") == "semantic")
         script = run["with"]["command"]
         self.assertNotIn("eval", script)
         self.assertNotIn("$" + "{{", script)
-        for dry, expected in [("true", ["exec", "semantic-release", "--dry-run"]), ("false", ["exec", "semantic-release"])]:
-            proc, _, args = self.execute(script, stub=("pnpm", "printf \"%s\\n\" \"$@\" > \"$ARG_LOG\"\n"), DRY_RUN=dry)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(args, expected)
+        files = {
+            "node_modules/semantic-release/package.json": json.dumps({"type": "module", "exports": "./index.js"}),
+            "node_modules/semantic-release/index.js": """
+export default async ({dryRun}) => {
+  if (dryRun !== (process.env.DRY_RUN === 'true' ? true : undefined)) throw Error('bad dry-run option');
+  if (process.env.FIXTURE === 'none') return false;
+  if (process.env.FIXTURE === 'invalid') return {nextRelease: {version: '1.2.3', gitTag: 'v1\\ninvalid'}};
+  return {nextRelease: {version: '1.2.3', gitTag: 'v1.2.3', gitHead: 'a'.repeat(40)}};
+};
+""",
+        }
+        git_stub = ("git", """case "$1" in
+for-each-ref) if [ "$FIXTURE" = existing ]; then printf 'refs/tags/v1.2.3\\n'; fi ;;
+show-ref) case "$FIXTURE" in published|existing|mismatch) exit 0 ;; *) exit 1 ;; esac ;;
+rev-parse) if [ "$FIXTURE" = mismatch ]; then printf '%040d\\n' 0; else printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n'; fi ;;
+*) exit 2 ;;
+esac
+""")
+        keys = ["new_release_published", "new_release_version", "new_release_major_version", "new_release_minor_version", "new_release_patch_version", "new_release_git_tag"]
+        for dry, scenario, expected in [("false", "published", ["true", "1.2.3", "1", "2", "3", "v1.2.3"]), ("false", "none", ["false", "", "", "", "", ""]), ("true", "published", ["false", "", "", "", "", ""]), ("false", "config-dry-run", ["false", "", "", "", "", ""]), ("false", "existing", ["false", "", "", "", "", ""])]:
+            with self.subTest(dry=dry, scenario=scenario):
+                proc, output, _ = self.execute(script, files=files, stub=git_stub, DRY_RUN=dry, FIXTURE=scenario)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(output.splitlines(), [f"{key}={value}" for key, value in zip(keys, expected)])
+        for scenario in ["invalid", "mismatch"]:
+            proc, output, _ = self.execute(script, files=files, stub=git_stub, DRY_RUN="false", FIXTURE=scenario)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(output, "")
+        summary = next(s for s in steps if s["name"] == "Release Summary")
+        self.assertNotIn("$" + "{{", summary["run"])
+        self.assertIn("steps.semantic.outputs.new_release_git_tag", summary["env"]["RELEASE_TAG"])
         token = next(s for s in steps if s.get("id") == "app-token")["with"]
         self.assertEqual(token["permission-contents"], "write")
         self.assertEqual(token["permission-issues"], "write")

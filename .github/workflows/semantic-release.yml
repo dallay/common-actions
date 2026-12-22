@@ -28,7 +28,7 @@ on:
         required: false
         default: true
       semantic-release-command:
-        description: "Locked command (only pnpm exec semantic-release is supported)"
+        description: "Legacy selector (only pnpm exec semantic-release is accepted; the local package API supplies outputs)"
         type: string
         required: false
         default: "pnpm exec semantic-release"
@@ -98,6 +98,17 @@ jobs:
       new_release_patch_version: ${{ steps.semantic.outputs.new_release_patch_version }}
       new_release_git_tag: ${{ steps.semantic.outputs.new_release_git_tag }}
     steps:
+      - name: Verify exact default branch
+        shell: bash
+        env:
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF_VALUE" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "Release must run from the exact default branch." >&2
+            exit 1
+          fi
+
       - name: Validate release command
         shell: bash
         env:
@@ -152,11 +163,54 @@ jobs:
           retry_wait_seconds: 30
           command: |
             set -euo pipefail
-            if [ "$DRY_RUN" = "true" ]; then
-              pnpm exec semantic-release --dry-run
-            else
-              pnpm exec semantic-release
-            fi
+            node --input-type=module <<'NODE'
+            import semanticRelease from 'semantic-release';
+            import { appendFileSync } from 'node:fs';
+            import { execFileSync, spawnSync } from 'node:child_process';
+            const dryRun = process.env.DRY_RUN === 'true';
+            const before = new Set(execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/tags'],
+              { encoding: 'utf8' }).trim().split('\n'));
+            const result = await semanticRelease(dryRun ? { dryRun: true } : {});
+            const release = dryRun ? null : result?.nextRelease;
+            const outputs = {
+              new_release_published: 'false',
+              new_release_version: '',
+              new_release_major_version: '',
+              new_release_minor_version: '',
+              new_release_patch_version: '',
+              new_release_git_tag: '',
+            };
+            if (release) {
+              const version = release?.version;
+              const tag = release?.gitTag;
+              const parts = typeof version === 'string' && version.match(/^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$/);
+              if (!parts || typeof tag !== 'string' || !tag || /[\x00-\x1f\x7f]/.test(tag)) {
+                throw new Error('Invalid release metadata');
+              }
+              const ref = `refs/tags/${tag}`;
+              const found = spawnSync('git', ['show-ref', '--verify', '--quiet', ref], { stdio: 'ignore' });
+              if (found.error || ![0, 1].includes(found.status)) {
+                throw new Error('Cannot verify release tag');
+              }
+              // A configured dry-run can return nextRelease without creating a tag.
+              // An existing tag likewise does not prove a new publication in this run.
+              if (found.status === 0 && !before.has(ref)) {
+                const sha = execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`],
+                  { encoding: 'utf8' }).trim();
+                if (sha !== release.gitHead) throw new Error('Release tag identity mismatch');
+                Object.assign(outputs, {
+                  new_release_published: 'true',
+                  new_release_version: version,
+                  new_release_major_version: parts[1],
+                  new_release_minor_version: parts[2],
+                  new_release_patch_version: parts[3],
+                  new_release_git_tag: tag,
+                });
+              }
+            }
+            appendFileSync(process.env.GITHUB_OUTPUT,
+              Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(''));
+            NODE
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -169,15 +223,21 @@ jobs:
 
       - name: Release Summary
         if: steps.semantic.outputs.new_release_published == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.semantic.outputs.new_release_version }}
+          RELEASE_TAG: ${{ steps.semantic.outputs.new_release_git_tag }}
+          RELEASE_MAJOR: ${{ steps.semantic.outputs.new_release_major_version }}
+          RELEASE_MINOR: ${{ steps.semantic.outputs.new_release_minor_version }}
+          RELEASE_PATCH: ${{ steps.semantic.outputs.new_release_patch_version }}
         run: |
           {
             echo "## New Release Published"
             echo ""
             echo "| Property | Value |"
             echo "|----------|-------|"
-            echo "| Version  | ${{ steps.semantic.outputs.new_release_version }} |"
-            echo "| Git Tag  | ${{ steps.semantic.outputs.new_release_git_tag }} |"
-            echo "| Major    | ${{ steps.semantic.outputs.new_release_major_version }} |"
-            echo "| Minor    | ${{ steps.semantic.outputs.new_release_minor_version }} |"
-            echo "| Patch    | ${{ steps.semantic.outputs.new_release_patch_version }} |"
+            echo "| Version  | ${RELEASE_VERSION} |"
+            echo "| Git Tag  | ${RELEASE_TAG} |"
+            echo "| Major    | ${RELEASE_MAJOR} |"
+            echo "| Minor    | ${RELEASE_MINOR} |"
+            echo "| Patch    | ${RELEASE_PATCH} |"
           } >> "$GITHUB_STEP_SUMMARY"

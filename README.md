@@ -402,9 +402,10 @@ jobs:
 `new-release-minor-version`, `new-release-patch-version`, `new-release-git-tag`
 
 > This repo ships a local release workflow at `.github/workflows/release.yml` that calls the
-> reusable semantic-release workflow using the locked `pnpm exec semantic-release` command and
-> the `.releaserc.json` config. Only the default branch can release; other commands are rejected
-> before generating an App token. App private keys must be stored as secrets, never variables.
+> reusable semantic-release workflow using the locked local `semantic-release` JavaScript API and
+> the `.releaserc.json` config. The compatibility selector `pnpm exec semantic-release` is the only
+> accepted command input. The exact default branch is verified before minting an App token. The
+> outputs report actual publication, never a dry run. App private keys must be secrets, not variables.
 
 ### `stale.yml` — Close Stale Issues/PRs
 
