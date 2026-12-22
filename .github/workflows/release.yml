@@ -14,6 +14,7 @@ jobs:
       contents: read
 
   release:
+    if: github.repository == 'dallay/common-actions' && github.ref == 'refs/heads/main'
     needs: validate
     permissions:
       contents: write
