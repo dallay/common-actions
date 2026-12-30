@@ -699,6 +699,8 @@ OAuth caller example (use the same immutable SHA and endpoint inputs as above):
 ```yaml
 jobs:
   deploy:
+    permissions:
+      id-token: write
     uses: dallay/common-actions/.github/workflows/private-deploy.yml@<IMMUTABLE_SHA>
     with:
       tailscale-auth-mode: oauth
@@ -719,10 +721,11 @@ permissions across the complete reusable-workflow file, so the calling job must 
 The reusable workflow grants `id-token: write` only to its OIDC job. The calling
 workflow must also grant that permission to the reusable-workflow job in OIDC mode.
 OAuth mode does not use `id-token: write` at runtime. Both jobs use `ubuntu-latest`;
-the deployment jobs have a five-minute timeout. It serializes requests by repository, caller
-workflow, ref, and target
-URL without canceling active requests. GitHub may replace pending runs; this is
-not a FIFO queue or a global lock across workflows or branches.
+the deployment jobs have a five-minute timeout. It serializes requests by repository,
+caller workflow, and ref (not by target URL) without canceling active requests, so
+deployments to different target URLs on the same ref serialize behind each other.
+GitHub may replace pending runs; this is not a FIFO queue or a global lock across
+workflows or branches.
 
 The request has a 10-second connection timeout and a 60-second total timeout. It
 does not follow redirects or retry the POST. The workflow discards the response
@@ -740,7 +743,7 @@ that this workflow disconnects immediately.
 Local verification, without requests to the private network:
 
 ```sh
-node --test test/*.test.mjs
+python3 -m unittest discover -s tests -v
 actionlint .github/workflows/private-deploy.yml
 ```
 
