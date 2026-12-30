@@ -577,40 +577,38 @@ jobs:
 Automatically approves and merges Dependabot (and Renovate) PRs once all checks pass. Supports
 GitHub App authentication for merged commits and posts sticky status comments on the PR.
 
+Contract:
+
+- `target` (optional): merge strategy — `squash` (default), `merge`, or `rebase`.
+- `approve` (optional): auto-approve the PR before merging — `true` (default) or `false`.
+- Authentication: GitHub App authentication accepts either `secrets.APP_ID` or repository variable
+  `vars.APP_ID` alongside `secrets.APP_PRIVATE_KEY` (never store private keys in repository
+  variables). When GitHub App credentials are omitted, the workflow falls back to `secrets.token`
+  or `github.token`.
+- Trigger notes: `pull_request` runs with read-only permissions on fork pull requests. Dependabot
+  pull requests receive **Dependabot secrets** rather than standard Actions secrets unless
+  configured in repository Dependabot settings.
+
 ```yaml
 # .github/workflows/dependabot-auto-merge.yml
 name: Dependabot Auto-Merge
 on:
-  workflow_call:
-    inputs:
-      target:
-        description: 'Merge strategy: squash, merge, or rebase'
-        required: false
-        type: string
-        default: 'squash'
-      approve:
-        description: 'Auto-approve the PR before merging'
-        required: false
-        type: boolean
-        default: true
-    secrets:
-      APP_ID:
-        description: 'GitHub App ID (optional)'
-        required: false
-      APP_PRIVATE_KEY:
-        description: 'GitHub App Private Key (optional)'
-        required: false
-      token:
-        description: 'Fallback GitHub token'
-        required: false
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
 
 jobs:
   auto-merge:
+    if: github.actor == 'dependabot[bot]' || github.actor == 'renovate[bot]' || github.actor == 'dependabot-preview[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
     uses: dallay/common-actions/.github/workflows/dependabot-auto-merge.yml@<verified-release-sha>
+    with:
+      target: squash
+      approve: true
     secrets: inherit
-    # with:
-    #   target: squash
-    #   approve: true
 ```
 
 ---
