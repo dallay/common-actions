@@ -368,7 +368,13 @@ jobs:
 ### `semantic-release.yml` — Automated Releases
 
 Runs semantic-release with a GitHub App token for authentication. Outputs version info for
-downstream jobs.
+downstream jobs. The reusable `release` job includes a built-in, non-canceling `concurrency` guard
+scoped to `github.repository` and `github.ref` (`cancel-in-progress: false`), so overlapping
+releases are serialized automatically without caller configuration.
+
+For caller workflows with upstream validation or downstream deploy jobs, you can also add an
+optional workflow-level `concurrency` block with `cancel-in-progress: false` to serialize the full
+pipeline (never set `cancel-in-progress: true` on release workflows):
 
 ```yaml
 # .github/workflows/release.yml
@@ -376,6 +382,11 @@ name: Release
 on:
   push:
     branches: [ main ]
+
+# Optional: serialize upstream validation and downstream deploy jobs too
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:

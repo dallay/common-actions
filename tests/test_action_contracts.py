@@ -216,6 +216,22 @@ esac
         self.assertEqual(token["permission-issues"], "write")
         self.assertEqual(token["permission-pull-requests"], "write")
 
+    def test_release_workflows_enforce_non_canceling_concurrency(self):
+        reusable = load(WORKFLOWS / "semantic-release.yml")
+        reusable_concurrency = reusable["jobs"]["release"].get("concurrency")
+        self.assertIsInstance(reusable_concurrency, dict)
+        self.assertEqual(reusable_concurrency.get("cancel-in-progress"), "false")
+        self.assertIn("github.repository", reusable_concurrency.get("group", ""))
+        self.assertIn("github.ref", reusable_concurrency.get("group", ""))
+
+        caller = load(WORKFLOWS / "release.yml")
+        caller_concurrency = caller.get("concurrency")
+        self.assertIsInstance(caller_concurrency, dict)
+        self.assertEqual(caller_concurrency.get("cancel-in-progress"), "false")
+        self.assertIn("github.repository", caller_concurrency.get("group", ""))
+        self.assertIn("github.ref", caller_concurrency.get("group", ""))
+        self.assertNotEqual(caller_concurrency.get("group"), reusable_concurrency.get("group"))
+
     def test_dependabot_private_key_is_never_read_from_variables(self):
         path = WORKFLOWS / "dependabot-auto-merge.yml"
         self.assertNotIn("vars.APP_PRIVATE_KEY", path.read_text())
