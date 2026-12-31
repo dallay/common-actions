@@ -260,6 +260,82 @@ esac
         self.assertEqual(job["with"], {"target": "squash", "approve": "true"})
         self.assertEqual(job["secrets"], "inherit")
 
+    def test_private_deploy_permissions_concurrency_and_auth_mode(self):
+        workflow = load(WORKFLOWS / "private-deploy.yml")
+        self.assertEqual(workflow.get("permissions"), {})
+
+        concurrency = workflow["concurrency"]
+        expected_group = (
+            "private-deploy-${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}"
+        )
+        self.assertEqual(concurrency["group"], expected_group)
+        self.assertEqual(concurrency["cancel-in-progress"], "false")
+        self.assertNotIn("secrets.", concurrency["group"])
+        self.assertNotIn("deployment-url", concurrency["group"])
+
+        jobs = workflow["jobs"]
+        self.assertEqual(jobs["deploy-oidc"]["needs"], "validate-auth-mode")
+        self.assertEqual(jobs["deploy-oidc"]["if"], "${{ inputs.tailscale-auth-mode == 'oidc' }}")
+        self.assertEqual(jobs["deploy-oidc"]["permissions"], {"id-token": "write"})
+
+        self.assertEqual(jobs["deploy-oauth"]["needs"], "validate-auth-mode")
+        self.assertEqual(jobs["deploy-oauth"]["if"], "${{ inputs.tailscale-auth-mode == 'oauth' }}")
+        self.assertEqual(jobs["deploy-oauth"]["permissions"], {})
+
+        validate_step = jobs["validate-auth-mode"]["steps"][0]
+        for mode, valid in [
+            ("oidc", True),
+            ("oauth", True),
+            ("", False),
+            ("invalid", False),
+            ("OIDC", False),
+            ("OAUTH", False),
+        ]:
+            with self.subTest(tailscale_auth_mode=mode):
+                proc, _, _ = self.execute(validate_step["run"], TAILSCALE_AUTH_MODE=mode)
+                self.assertEqual(proc.returncode == 0, valid, proc.stderr)
+                if not valid:
+                    self.assertIn("::error::", proc.stderr)
+
+    def test_private_deploy_readme_matches_workflow_contract(self):
+        workflow = load(WORKFLOWS / "private-deploy.yml")
+        readme = (ROOT / "README.md").read_text()
+        self.assertNotIn("node --test", readme)
+
+        match = re.search(
+            r"### `private-deploy\.yml`.*?(?=\n## |\Z)",
+            readme,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(match, "README.md must document private-deploy.yml")
+        section = match.group(0)
+
+        yaml_blocks = re.findall(r"```yaml\n(.*?)\n```", section, flags=re.DOTALL)
+        self.assertGreaterEqual(len(yaml_blocks), 2)
+
+        examples_by_mode = {}
+        for block in yaml_blocks:
+            parsed = yaml.load(block, Loader=yaml.BaseLoader)
+            deploy_job = parsed["jobs"]["deploy"]
+            mode = deploy_job["with"]["tailscale-auth-mode"]
+            examples_by_mode[mode] = deploy_job
+
+        self.assertEqual(set(examples_by_mode), {"oidc", "oauth"})
+        required_permissions = workflow["jobs"]["deploy-oidc"]["permissions"]
+        for mode, deploy_job in examples_by_mode.items():
+            with self.subTest(example_mode=mode):
+                self.assertEqual(deploy_job.get("permissions"), required_permissions)
+
+        normalized = re.sub(r"\s+", " ", section).lower()
+        self.assertIn("repository, caller workflow, and ref", normalized)
+        self.assertNotIn("repository, caller workflow, ref, and target url", normalized)
+
+        sh_blocks = re.findall(r"```sh\n(.*?)\n```", section, flags=re.DOTALL)
+        self.assertTrue(sh_blocks, "private-deploy.yml section must include local verification commands")
+        verification_block = sh_blocks[-1]
+        self.assertIn("python3 -m unittest discover -s tests -v", verification_block)
+        self.assertIn("actionlint .github/workflows/private-deploy.yml", verification_block)
+
 
 if __name__ == "__main__":
     unittest.main()
