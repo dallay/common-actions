@@ -336,6 +336,64 @@ esac
         self.assertIn("python3 -m unittest discover -s tests -v", verification_block)
         self.assertIn("actionlint .github/workflows/private-deploy.yml", verification_block)
 
+    def test_all_checkout_steps_disable_persist_credentials(self):
+        checkout_re = re.compile(r"^actions/checkout(?:@|/|$)")
+        yaml_paths = sorted(
+            path
+            for base in (WORKFLOWS, ACTIONS)
+            for pattern in ("*.yml", "*.yaml")
+            for path in base.rglob(pattern)
+        )
+        self.assertTrue(yaml_paths, "Expected workflow and action YAML files")
+
+        checked = 0
+        for path in yaml_paths:
+            doc = load(path) or {}
+            rel = path.relative_to(ROOT)
+            step_groups = []
+            for job_name, job in (doc.get("jobs") or {}).items():
+                if isinstance(job, dict) and job.get("steps"):
+                    step_groups.append((f"job '{job_name}'", job["steps"]))
+            runs = doc.get("runs")
+            if isinstance(runs, dict) and runs.get("steps"):
+                step_groups.append(("runs.steps", runs["steps"]))
+
+            for location, steps in step_groups:
+                for index, item in enumerate(steps):
+                    if not isinstance(item, dict):
+                        continue
+                    uses = item.get("uses", "")
+                    if not checkout_re.match(uses):
+                        continue
+                    checked += 1
+                    with self.subTest(file=str(rel), location=location, step=index):
+                        with_block = item.get("with") or {}
+                        self.assertEqual(
+                            with_block.get("persist-credentials"),
+                            "false",
+                            f"{rel} ({location}, step {index}) must set persist-credentials: false",
+                        )
+
+        self.assertGreater(checked, 0, "Expected at least one actions/checkout step to validate")
+
+    def test_cache_maintenance_skips_checkout_and_requests_actions_write_only(self):
+        checkout_re = re.compile(r"^actions/checkout(?:@|/|$)")
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        self.assertEqual(workflow.get("permissions"), {"actions": "write"})
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            self.assertIsNone(
+                job.get("permissions"),
+                f"cache-maintenance.yml job '{job_name}' should not override permissions",
+            )
+            for index, item in enumerate(job.get("steps") or []):
+                uses = item.get("uses", "") if isinstance(item, dict) else ""
+                self.assertIsNone(
+                    checkout_re.match(uses),
+                    f"cache-maintenance.yml job '{job_name}' step {index} must not run actions/checkout",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
