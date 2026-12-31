@@ -18,6 +18,10 @@ on:
         description: "GitHub token for cache operations (defaults to GITHUB_TOKEN)"
         required: false
 
+concurrency:
+  group: cache-maintenance-${{ github.repository }}-${{ github.workflow }}
+  cancel-in-progress: false
+
 permissions:
   actions: write
 
@@ -33,21 +37,79 @@ jobs:
           RETENTION_DAYS: ${{ inputs.retention-days }}
           CACHE_TYPES: ${{ inputs.cache-types }}
         with:
+          github-token: ${{ secrets.github-token || github.token }}
           script: |
             const { owner, repo } = context.repo;
-            const retentionDays = parseInt(process.env.RETENTION_DAYS || '7');
-            const cacheTypes = process.env.CACHE_TYPES || 'all';
+            const rawRetentionDays = String(process.env.RETENTION_DAYS ?? '7').trim();
+            const retentionDaysInput = rawRetentionDays === '' ? '7' : rawRetentionDays;
+            if (!/^\d+$/.test(retentionDaysInput)) {
+              core.setFailed(
+                `Invalid retention-days value "${retentionDaysInput}": expected a non-negative integer`
+              );
+              return;
+            }
+            const retentionDays = Number.parseInt(retentionDaysInput, 10);
+            if (!Number.isSafeInteger(retentionDays)) {
+              core.setFailed(
+                `Invalid retention-days value "${retentionDaysInput}": expected a safe non-negative integer`
+              );
+              return;
+            }
+
+            const rawCacheTypes = String(process.env.CACHE_TYPES ?? 'all').trim();
+            const cacheTypes = rawCacheTypes || 'all';
+            const requestedTypes = cacheTypes
+              .split(',')
+              .map((type) => type.trim().toLowerCase())
+              .filter(Boolean);
+            const cleanAll = requestedTypes.length === 0 || requestedTypes.includes('all');
 
             console.log(`🧹 Cleaning ${cacheTypes} caches (${retentionDays}+ days old)...`);
 
             try {
-              const caches = await github.rest.actions.getActionsCacheList({
-                owner,
-                repo,
-                per_page: 100
-              });
+              const perPage = 100;
+              const maxPages = 1000;
+              const caches = [];
+              let totalCount = null;
+              let page = 1;
+              let truncated = false;
 
-              console.log(`Found ${caches.data.total_count} caches`);
+              while (true) {
+                const response = await github.rest.actions.getActionsCacheList({
+                  owner,
+                  repo,
+                  per_page: perPage,
+                  page
+                });
+
+                if (page === 1 && typeof response.data.total_count === 'number') {
+                  totalCount = response.data.total_count;
+                }
+
+                const pageCaches = Array.isArray(response.data.actions_caches)
+                  ? response.data.actions_caches
+                  : [];
+                caches.push(...pageCaches);
+
+                if (pageCaches.length < perPage) {
+                  break;
+                }
+                if (page >= maxPages) {
+                  truncated = true;
+                  break;
+                }
+                page++;
+              }
+
+              if (truncated) {
+                const message = `Pagination reached safety limit of ${maxPages} pages (${caches.length} caches fetched); aborting to prevent incomplete cleanup`;
+                console.error(message);
+                core.setFailed(message);
+                return;
+              }
+
+              const reportedTotal = totalCount ?? caches.length;
+              console.log(`Found ${reportedTotal} caches (fetched ${caches.length} across ${page} page(s))`);
 
               const cutoffDate = new Date();
               cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
@@ -55,15 +117,13 @@ jobs:
               let deletedCount = 0;
               let failedCount = 0;
 
-              for (const cache of caches.data.actions_caches) {
+              for (const cache of caches) {
                 const cacheDate = new Date(cache.created_at);
                 const key = String(cache.key || '');
-                const prefix = key.split('-')[0];
+                const segments = key.toLowerCase().split('-').filter(Boolean);
 
-                const isType = (type) => prefix === type || key.startsWith(`${type}-`);
-
-                const shouldDelete = (cacheTypes === 'all') ||
-                  (cacheTypes.split(',').some(t => isType(t.trim())));
+                const shouldDelete = cleanAll ||
+                  requestedTypes.some((type) => segments.includes(type));
 
                 if (shouldDelete && cacheDate < cutoffDate) {
                   try {
@@ -75,7 +135,7 @@ jobs:
                     console.log(`✅ Deleted cache: ${cache.key}`);
                     deletedCount++;
                   } catch (error) {
-                    console.log(`⚠️ Failed to delete cache ${cache.key}: ${error.message}`);
+                    console.error(`⚠️ Failed to delete cache ${cache.key}: ${error.message}`);
                     failedCount++;
                   }
                 }
@@ -83,11 +143,11 @@ jobs:
 
               console.log(`🎉 Cleaned ${deletedCount} old caches (${failedCount} failures)`);
 
-              core.summary
+              await core.summary
                 .addHeading('🧹 Cache Maintenance Report')
                 .addTable([
                   [{ data: 'Metric', header: true }, { data: 'Value', header: true }],
-                  ['Total Caches', caches.data.total_count.toString()],
+                  ['Total Caches', reportedTotal.toString()],
                   ['Deleted Caches', deletedCount.toString()],
                   ['Failed Deletions', failedCount.toString()],
                   ['Cache Types', cacheTypes],
@@ -95,6 +155,9 @@ jobs:
                 ])
                 .write();
 
+              if (failedCount > 0) {
+                core.setFailed(`Failed to delete ${failedCount} cache(s)`);
+              }
             } catch (error) {
               console.error('Error cleaning caches:', error);
               core.setFailed(error.message);

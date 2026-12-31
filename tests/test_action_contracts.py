@@ -216,6 +216,22 @@ esac
         self.assertEqual(token["permission-issues"], "write")
         self.assertEqual(token["permission-pull-requests"], "write")
 
+    def test_release_workflows_enforce_non_canceling_concurrency(self):
+        reusable = load(WORKFLOWS / "semantic-release.yml")
+        reusable_concurrency = reusable["jobs"]["release"].get("concurrency")
+        self.assertIsInstance(reusable_concurrency, dict)
+        self.assertEqual(reusable_concurrency.get("cancel-in-progress"), "false")
+        self.assertIn("github.repository", reusable_concurrency.get("group", ""))
+        self.assertIn("github.ref", reusable_concurrency.get("group", ""))
+
+        caller = load(WORKFLOWS / "release.yml")
+        caller_concurrency = caller.get("concurrency")
+        self.assertIsInstance(caller_concurrency, dict)
+        self.assertEqual(caller_concurrency.get("cancel-in-progress"), "false")
+        self.assertIn("github.repository", caller_concurrency.get("group", ""))
+        self.assertIn("github.ref", caller_concurrency.get("group", ""))
+        self.assertNotEqual(caller_concurrency.get("group"), reusable_concurrency.get("group"))
+
     def test_dependabot_private_key_is_never_read_from_variables(self):
         path = WORKFLOWS / "dependabot-auto-merge.yml"
         self.assertNotIn("vars.APP_PRIVATE_KEY", path.read_text())
@@ -393,6 +409,264 @@ esac
                     checkout_re.match(uses),
                     f"cache-maintenance.yml job '{job_name}' step {index} must not run actions/checkout",
                 )
+
+    def execute_github_script(self, script, fixture, **extra_env):
+        harness = r"""
+const fs = require('node:fs');
+const fixture = JSON.parse(fs.readFileSync(process.env.FIXTURE_PATH, 'utf8'));
+const script = fs.readFileSync(process.env.SCRIPT_PATH, 'utf8');
+
+const listCalls = [];
+const deletedIds = [];
+const failedMessages = [];
+const summary = { headings: [], tables: [], writeStarted: 0, writeCompleted: 0, events: [] };
+
+const core = {
+  setFailed(message) {
+    failedMessages.push(String(message));
+    summary.events.push('setFailed');
+  },
+  summary: {
+    addHeading(text) {
+      summary.headings.push(text);
+      return this;
+    },
+    addTable(rows) {
+      summary.tables.push(rows);
+      return this;
+    },
+    async write() {
+      summary.writeStarted += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      summary.writeCompleted += 1;
+      summary.events.push('summary.write');
+      return this;
+    },
+  },
+};
+
+const context = { repo: { owner: 'dallay', repo: 'fixture' } };
+
+const failDeleteIds = new Set(fixture.failDeleteIds || []);
+const github = {
+  rest: {
+    actions: {
+      async getActionsCacheList(params) {
+        listCalls.push(params);
+        if (fixture.infinitePage) {
+          const perPage = params.per_page || 100;
+          const baseId = (params.page - 1) * perPage;
+          const items = Array.from({ length: perPage }, (_, idx) => ({
+            id: baseId + idx + 1,
+            key: `node-cache-Linux-x64-pnpm-${baseId + idx + 1}`,
+            created_at: fixture.infinitePageCreatedAt || '2020-01-01T00:00:00Z',
+          }));
+          return {
+            data: {
+              total_count: fixture.totalCount ?? 200000,
+              actions_caches: items,
+            },
+          };
+        }
+        const pages = fixture.pages || [];
+        const items = pages[params.page - 1] || [];
+        return {
+          data: {
+            total_count: fixture.totalCount ?? pages.reduce((acc, p) => acc + p.length, 0),
+            actions_caches: items,
+          },
+        };
+      },
+      async deleteActionsCacheById(params) {
+        if (failDeleteIds.has(params.cache_id)) {
+          throw new Error(`simulated delete failure for ${params.cache_id}`);
+        }
+        deletedIds.push(params.cache_id);
+        return { status: 204 };
+      },
+    },
+  },
+};
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  const fn = new AsyncFunction('github', 'context', 'core', script);
+  await fn(github, context, core);
+  fs.writeFileSync(
+    process.env.RESULT_PATH,
+    JSON.stringify({ listCalls, deletedIds, failedMessages, summary })
+  );
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as path:
+            work = Path(path)
+            script_path = work / "script.js"
+            fixture_path = work / "fixture.json"
+            result_path = work / "result.json"
+            harness_path = work / "harness.js"
+            script_path.write_text(script)
+            fixture_path.write_text(json.dumps(fixture))
+            harness_path.write_text(harness)
+            env = dict(
+                os.environ,
+                SCRIPT_PATH=str(script_path),
+                FIXTURE_PATH=str(fixture_path),
+                RESULT_PATH=str(result_path),
+                **extra_env,
+            )
+            proc = subprocess.run(
+                ["node", str(harness_path)],
+                cwd=work,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(result_path.read_text())
+
+    def test_cache_maintenance_workflow_contract(self):
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        call = workflow["on"]["workflow_call"]
+        self.assertEqual(call["inputs"]["retention-days"]["default"], "7")
+        self.assertEqual(call["inputs"]["cache-types"]["default"], "all")
+        self.assertIn("github-token", call["secrets"])
+
+        self.assertEqual(workflow["permissions"], {"actions": "write"})
+        concurrency = workflow["concurrency"]
+        self.assertIn("github.repository", concurrency["group"])
+        self.assertIn("github.workflow", concurrency["group"])
+        self.assertEqual(concurrency["cancel-in-progress"], "false")
+
+        steps = workflow["jobs"]["cleanup"]["steps"]
+        self.assertFalse(any(s.get("uses", "").startswith("actions/checkout@") for s in steps))
+        self.assertEqual(len(steps), 1)
+        script_step = steps[0]
+        self.assertRegex(script_step["uses"], r"^actions/github-script@[0-9a-f]{40}$")
+        self.assertEqual(
+            script_step["with"]["github-token"],
+            "$" + "{{ secrets.github-token || github.token }}",
+        )
+        self.assertEqual(script_step["env"]["RETENTION_DAYS"], "$" + "{{ inputs.retention-days }}")
+        self.assertEqual(script_step["env"]["CACHE_TYPES"], "$" + "{{ inputs.cache-types }}")
+        self.assertNotIn("$" + "{{", script_step["with"]["script"])
+
+    def test_cache_maintenance_paginates_past_100_and_matches_segments(self):
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        script = workflow["jobs"]["cleanup"]["steps"][0]["with"]["script"]
+
+        old_date = "2020-01-01T00:00:00Z"
+        recent_date = "2099-01-01T00:00:00Z"
+        page1 = [
+            {
+                "id": idx,
+                "key": f"playwright-Linux-x64-{idx}",
+                "created_at": old_date,
+            }
+            for idx in range(1, 99)
+        ] + [
+            {"id": 99, "key": "node-cache-Linux-x64-pnpm-page1", "created_at": old_date},
+            {"id": 100, "key": "mypnpm-Linux-x64-should-not-match", "created_at": old_date},
+        ]
+        page2 = [
+            {"id": 101, "key": "node-cache-Linux-x64-PNPM-page2", "created_at": old_date},
+            {"id": 102, "key": "pnpm-Linux-x64-recent", "created_at": recent_date},
+        ]
+
+        result = self.execute_github_script(
+            script,
+            {"pages": [page1, page2], "totalCount": 102},
+            RETENTION_DAYS="7",
+            CACHE_TYPES="pnpm",
+        )
+        self.assertEqual(
+            [(c["page"], c["per_page"]) for c in result["listCalls"]],
+            [(1, 100), (2, 100)],
+        )
+        self.assertEqual(result["deletedIds"], [99, 101])
+        self.assertEqual(result["failedMessages"], [])
+        self.assertEqual(result["summary"]["writeStarted"], 1)
+        self.assertEqual(result["summary"]["writeCompleted"], 1)
+        rows = result["summary"]["tables"][0]
+        self.assertIn(["Total Caches", "102"], rows)
+        self.assertIn(["Deleted Caches", "2"], rows)
+        self.assertIn(["Failed Deletions", "0"], rows)
+
+    def test_cache_maintenance_fails_when_pagination_hits_safety_limit(self):
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        script = workflow["jobs"]["cleanup"]["steps"][0]["with"]["script"]
+
+        result = self.execute_github_script(
+            script,
+            {"infinitePage": True, "totalCount": 200000},
+            RETENTION_DAYS="7",
+            CACHE_TYPES="all",
+        )
+        self.assertEqual(len(result["listCalls"]), 1000)
+        self.assertEqual(result["listCalls"][-1]["page"], 1000)
+        self.assertEqual(result["deletedIds"], [])
+        self.assertEqual(len(result["failedMessages"]), 1)
+        self.assertIn("1000", result["failedMessages"][0])
+
+    def test_cache_maintenance_continues_on_delete_error_and_fails_after_summary(self):
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        script = workflow["jobs"]["cleanup"]["steps"][0]["with"]["script"]
+
+        old_date = "2020-01-01T00:00:00Z"
+        pages = [[
+            {"id": 1, "key": "node-cache-Linux-x64-pnpm-a", "created_at": old_date},
+            {"id": 2, "key": "playwright-Linux-x64-b", "created_at": old_date},
+            {"id": 3, "key": "build-Linux-x64-c", "created_at": old_date},
+        ]]
+
+        result = self.execute_github_script(
+            script,
+            {"pages": pages, "totalCount": 3, "failDeleteIds": [2]},
+            RETENTION_DAYS="0",
+            CACHE_TYPES="all",
+        )
+        self.assertEqual(result["deletedIds"], [1, 3])
+        self.assertEqual(result["summary"]["writeCompleted"], 1)
+        self.assertEqual(result["summary"]["events"], ["summary.write", "setFailed"])
+        self.assertEqual(len(result["failedMessages"]), 1)
+        self.assertIn("1", result["failedMessages"][0])
+        rows = result["summary"]["tables"][0]
+        self.assertIn(["Deleted Caches", "2"], rows)
+        self.assertIn(["Failed Deletions", "1"], rows)
+
+    def test_cache_maintenance_validates_retention_days(self):
+        workflow = load(WORKFLOWS / "cache-maintenance.yml")
+        script = workflow["jobs"]["cleanup"]["steps"][0]["with"]["script"]
+
+        for bad_value in ("-1", "abc", "1.5", "7days"):
+            with self.subTest(retention_days=bad_value):
+                result = self.execute_github_script(
+                    script,
+                    {"pages": [[]]},
+                    RETENTION_DAYS=bad_value,
+                    CACHE_TYPES="all",
+                )
+                self.assertEqual(result["listCalls"], [])
+                self.assertEqual(len(result["failedMessages"]), 1)
+
+    def test_cache_maintenance_readme_matches_contract(self):
+        readme = (ROOT / "README.md").read_text()
+        match = re.search(
+            r"### `cache-maintenance\.yml`.*?(?=\n### |\Z)",
+            readme,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(match, "README.md must document cache-maintenance.yml")
+        section = match.group(0)
+        self.assertIn("segment", section.lower())
+        self.assertIn("node-cache-Linux-x64-pnpm-", section)
+
+        yaml_match = re.search(r"```yaml\n(.*?)\n```", section, flags=re.DOTALL)
+        self.assertIsNotNone(yaml_match)
+        example = yaml.load(yaml_match.group(1), Loader=yaml.BaseLoader)
+        self.assertEqual(example.get("permissions"), {"actions": "write"})
 
 
 if __name__ == "__main__":

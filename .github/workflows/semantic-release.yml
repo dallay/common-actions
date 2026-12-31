@@ -90,6 +90,9 @@ jobs:
     name: Semantic Release
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: semantic-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     outputs:
       new_release_published: ${{ steps.semantic.outputs.new_release_published }}
       new_release_version: ${{ steps.semantic.outputs.new_release_version }}

@@ -368,7 +368,13 @@ jobs:
 ### `semantic-release.yml` — Automated Releases
 
 Runs semantic-release with a GitHub App token for authentication. Outputs version info for
-downstream jobs.
+downstream jobs. The reusable `release` job includes a built-in, non-canceling `concurrency` guard
+scoped to `github.repository` and `github.ref` (`cancel-in-progress: false`), so overlapping
+releases are serialized automatically without caller configuration.
+
+For caller workflows with upstream validation or downstream deploy jobs, you can also add an
+optional workflow-level `concurrency` block with `cancel-in-progress: false` to serialize the full
+pipeline (never set `cancel-in-progress: true` on release workflows):
 
 ```yaml
 # .github/workflows/release.yml
@@ -376,6 +382,11 @@ name: Release
 on:
   push:
     branches: [ main ]
+
+# Optional: serialize upstream validation and downstream deploy jobs too
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -491,11 +502,15 @@ jobs:
 
 ### `cache-maintenance.yml` — Cleanup Caches by Age and Type
 
-Cleans up GitHub Actions caches older than a configurable retention period. Supports filtering by
-cache type (pnpm, playwright, build, or all). Outputs a summary table with deletion counts.
+Cleans up GitHub Actions caches older than a configurable retention period across all cache pages.
+Supports filtering by cache type (`pnpm`, `playwright`, `build`, or `all`). When `cache-types` is
+not `all`, each comma-separated value is matched case-insensitively against any hyphen-delimited
+segment of the cache key (for example, `pnpm` matches `node-cache-Linux-x64-pnpm-...`). Outputs a
+summary table with deletion counts and fails if any deletion or pagination check fails.
 
 > Unlike `cleanup-cache.yml` (which targets a specific PR branch), this workflow cleans **all**
-> caches across the repository based on age and optional type prefix.
+> caches across the repository based on age and optional hyphen-delimited key segment matching.
+> Callers must grant `actions: write` permission (no `contents: read` permission is required).
 
 ```yaml
 # .github/workflows/cache-maintenance.yml
@@ -515,6 +530,9 @@ on:
         default: "all"
   schedule:
     - cron: "0 3 * * *"  # Run daily at 3 AM
+
+permissions:
+  actions: write
 
 jobs:
   cleanup:
