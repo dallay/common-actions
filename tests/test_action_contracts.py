@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -222,6 +223,42 @@ esac
         self.assertEqual(token["private-key"], "$" + "{{ secrets.APP_PRIVATE_KEY }}")
         self.assertEqual(token["permission-contents"], "write")
         self.assertEqual(token["permission-pull-requests"], "write")
+
+    def test_dependabot_readme_example_matches_contract(self):
+        readme = (ROOT / "README.md").read_text()
+        section_match = re.search(
+            r"### `dependabot-auto-merge\.yml`.*?(?=\n---|\n### |\Z)",
+            readme,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(section_match, "README missing dependabot-auto-merge.yml section")
+        section = section_match.group(0)
+
+        self.assertIn("vars.APP_ID", section)
+        self.assertIn("secrets.APP_ID", section)
+        self.assertIn("secrets.APP_PRIVATE_KEY", section)
+        self.assertIn("secrets.token", section)
+        self.assertIn("github.token", section)
+        self.assertNotIn("vars.APP_PRIVATE_KEY", section)
+
+        yaml_match = re.search(r"```yaml\n(.*?)\n```", section, re.DOTALL)
+        self.assertIsNotNone(yaml_match, "README dependabot-auto-merge.yml section missing yaml snippet")
+        example = yaml.load(yaml_match.group(1), Loader=yaml.BaseLoader)
+
+        triggers = example["on"]
+        self.assertIn("pull_request", triggers)
+        self.assertNotIn("workflow_call", triggers)
+        self.assertEqual(triggers["pull_request"]["types"], ["opened", "synchronize", "reopened"])
+
+        job = example["jobs"]["auto-merge"]
+        self.assertTrue(
+            job["uses"].startswith("dallay/common-actions/.github/workflows/dependabot-auto-merge.yml@")
+        )
+        self.assertEqual(job["permissions"], {"contents": "write", "pull-requests": "write"})
+        for actor in ("dependabot[bot]", "renovate[bot]", "dependabot-preview[bot]"):
+            self.assertIn(actor, job["if"])
+        self.assertEqual(job["with"], {"target": "squash", "approve": "true"})
+        self.assertEqual(job["secrets"], "inherit")
 
 
 if __name__ == "__main__":
