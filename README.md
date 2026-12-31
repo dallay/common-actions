@@ -502,11 +502,15 @@ jobs:
 
 ### `cache-maintenance.yml` — Cleanup Caches by Age and Type
 
-Cleans up GitHub Actions caches older than a configurable retention period. Supports filtering by
-cache type (pnpm, playwright, build, or all). Outputs a summary table with deletion counts.
+Cleans up GitHub Actions caches older than a configurable retention period across all cache pages.
+Supports filtering by cache type (`pnpm`, `playwright`, `build`, or `all`). When `cache-types` is
+not `all`, each comma-separated value is matched case-insensitively against any hyphen-delimited
+segment of the cache key (for example, `pnpm` matches `node-cache-Linux-x64-pnpm-...`). Outputs a
+summary table with deletion counts and fails if any deletion or pagination check fails.
 
 > Unlike `cleanup-cache.yml` (which targets a specific PR branch), this workflow cleans **all**
-> caches across the repository based on age and optional type prefix.
+> caches across the repository based on age and optional hyphen-delimited key segment matching.
+> Callers must grant `actions: write` permission (no `contents: read` permission is required).
 
 ```yaml
 # .github/workflows/cache-maintenance.yml
@@ -526,6 +530,9 @@ on:
         default: "all"
   schedule:
     - cron: "0 3 * * *"  # Run daily at 3 AM
+
+permissions:
+  actions: write
 
 jobs:
   cleanup:
